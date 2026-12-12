@@ -158,6 +158,7 @@
     <div class="toolbar">
         <button class="btn" onclick="loadReport(-1)">← 上周</button>
         <button class="btn" onclick="loadReport(0)">本周</button>
+        <button class="btn" onclick="loadWindow(14)">近 2 周</button>
         <button class="btn" onclick="loadWindow(28)">近 4 周</button>
         <button class="btn" onclick="loadWindow(56)">近 8 周</button>
         <span class="period-label" id="period-label">加载中…</span>
@@ -550,17 +551,31 @@ body{max-width:1000px !important;margin:0 auto !important;padding:20px !importan
 /* ★ 2026-11-20 修：导出 PDF 时表格被压到 A4 可打印宽(603px)，
    姓名列按页面比例只剩 ~42px，装不下「张三」(39px)+内边距(12px) → 显示成「周泓…」。
    对策：导出时重新分配列宽（姓名 9%→11%），并收窄内外边距换可用宽度。 */
-#overview-table col.c-idx   { width: 4%  !important; }
+/* ★ 2026-12-12 修：序号列 4% 在 A4 可打印宽(603px)下只剩 ~24px，
+   两位数序号(10/11/12)被截成「1…」。4%→6%（总宽仍 96% < 100%，有余量）。 */
+/* ★ 2026-12-12 修：14 列宽度合计必须 = 100%。
+   合计 > 100% 时浏览器按比例压缩 → c-rating 被挤窄 → text-overflow:ellipsis
+   在徽章尾部误触发假省略号（徽章内容其实没丢，但看着像截断）。
+   本次分配：idx 6 / name 11 / pos 14 / score 7 / num 5 / sm 4 / proj 5 / rate 7 / rating 18 = 100% */
+/* ★ 2026-12-12 修：14 列宽度合计必须 = 100%。
+   合计 > 100% 时浏览器按比例压缩 → 某列被挤窄 → text-overflow:ellipsis
+   误触发假省略号（内容其实没丢，但看着像截断）。
+   本次分配：idx 6 / name 11 / pos 13 / score 7 / num 5 / sm 4 / proj 5 / rate 10 / rating 16 = 100%
+   ★ c-rate 需 ≥10%：A4 打印内容区仅 ~34px（7%），装不下「42.9%」（~40px）会被截成「42…」 */
+#overview-table col.c-idx   { width: 6%  !important; }
 #overview-table col.c-name  { width: 11% !important; }
-#overview-table col.c-pos   { width: 14% !important; }
-#overview-table col.c-score { width: 8%  !important; }
-#overview-table col.c-num   { width: 6%  !important; }
-#overview-table col.c-sm    { width: 5%  !important; }
-#overview-table col.c-proj  { width: 6%  !important; }
-#overview-table col.c-rate  { width: 8%  !important; }
-#overview-table col.c-rating{ width: 10% !important; }
+#overview-table col.c-pos   { width: 13% !important; }
+#overview-table col.c-score { width: 7%  !important; }
+#overview-table col.c-num   { width: 5%  !important; }
+#overview-table col.c-sm    { width: 4%  !important; }
+#overview-table col.c-proj  { width: 5%  !important; }
+#overview-table col.c-rate  { width: 10% !important; }
+#overview-table col.c-rating{ width: 16% !important; }
 /* ★ 表头允许折行：宁可两行也要显示完整文字，不接受「工…」「本负」这种被截的表头 */
 #overview-table th{white-space:normal !important;line-height:1.3 !important;}
+/* ★ 2026-12-12 修：岗位/条线列 14% 在 603px 下 ≈ 84px，装不下「数据智能高级工程师」(9字)，
+   被 ellipsis 截成「数据智能高…」。导出态允许折行显示全称（行高可变，不影响其它列）。 */
+#overview-table td:nth-child(3){white-space:normal !important;}
 #overview-table td:nth-child(2){white-space:nowrap !important;}
 body{padding:10px !important;}
 .report-container{padding:14px !important;}
@@ -576,6 +591,10 @@ details.task-block > *:not(summary){display:revert !important;}
 .person-card{break-inside:auto !important;page-break-inside:auto !important;}
 .task-table tr{break-inside:avoid;page-break-inside:avoid;}
 .task-block{break-inside:auto;page-break-inside:auto;}
+/* ★ 2026-12-12 修：岗位/条线列改为折行后，行高变高，概览表出现「单元格被分页线劈开」
+   —— 第 1 页底部残留半行文字碎片（无底色无边框，落在第 2 页表头下方，会被误读成下一行）。
+   对策：概览表的行整体不跨页断开（行高最多 3 行，单行不高，挤到下一页即可）。 */
+#overview-table tr{break-inside:avoid !important;page-break-inside:avoid !important;}
 </style></head><body>${clone.outerHTML}</body></html>`;
 
     const fname = `PM_人员周报_${reportData.period.replace(/ ~ /, '_').replace(/-/g, '')}`;

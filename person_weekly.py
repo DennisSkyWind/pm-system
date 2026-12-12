@@ -65,8 +65,13 @@ def build_person_weekly(cursor, offset=0, window=None):
         today = datetime.now()
         start = (today - timedelta(days=window - 1)).strftime('%Y-%m-%d')
         end = today.strftime('%Y-%m-%d')
-        period = f"近 {window} 天（{start} ~ {end}）"
-        scope = f"近{window}天"
+        # ★ 周期显示统一成周口径（7 的整数倍 → "近 N 周"），与前端按钮文案一致
+        if window % 7 == 0:
+            period = f"近 {window // 7} 周（{start} ~ {end}）"
+            scope = f"近{window // 7}周"
+        else:
+            period = f"近 {window} 天（{start} ~ {end}）"
+            scope = f"近{window}天"
     else:
         start, end, period = _week_range(offset)
         scope = '本周'
