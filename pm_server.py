@@ -226,21 +226,26 @@ RATING_LABELS = {
     'outstanding': '卓越'
 }
 
-def get_rating_stats(cursor, start_date=None, end_date=None):
+def get_rating_stats(cursor, start_date=None, end_date=None, include_all=False):
     """获取任务完成评价统计
     返回: {总体统计, 按人员统计, 按项目统计}
+    ★ include_all=True（年报）：不排除保密项目 —— 老周要求年报含保密项目全部统计
     """
     date_filter = ''
     params = []
     if start_date and end_date:
         date_filter = 'AND t.completed_date >= ? AND t.completed_date <= ?'
         params = [start_date, end_date]
+    # ★ 年报宽口径：去掉保密项目过滤
+    conf_filter = '' if include_all else \
+        ' AND t.project_id NOT IN (SELECT id FROM project WHERE COALESCE(confidential, 0) = 1) '
     
     # 总体评价分布
     cursor.execute(f'''
         SELECT rating, COUNT(*) as count
         FROM task t
         WHERE t.status = 'completed' AND t.rating IS NOT NULL AND t.rating != ''
+          {conf_filter}
         {date_filter}
         GROUP BY rating
     ''', params)
@@ -252,6 +257,7 @@ def get_rating_stats(cursor, start_date=None, end_date=None):
         FROM task t
         LEFT JOIN person per ON t.assignee_id = per.id
         WHERE t.status = 'completed' AND t.rating IS NOT NULL AND t.rating != ''
+          {conf_filter}
         {date_filter}
         GROUP BY per.id, t.rating
     ''', params)
@@ -270,6 +276,7 @@ def get_rating_stats(cursor, start_date=None, end_date=None):
         FROM task t
         LEFT JOIN project p ON t.project_id = p.id
         WHERE t.status = 'completed' AND t.rating IS NOT NULL AND t.rating != ''
+          {conf_filter}
         {date_filter}
         GROUP BY p.id, t.rating
     ''', params)
@@ -287,6 +294,98 @@ def get_rating_stats(cursor, start_date=None, end_date=None):
         'by_person': person_ratings,
         'by_project': project_ratings
     }
+
+
+def get_person_task_details(cursor, start_date, end_date=None, include_all=False):
+    """按人归集报告期内负责任务的完整明细（供年/月/季报逐条展示）。
+
+    ★ include_all=True（年报）：不排除保密项目（老周要求年报含保密项目全部统计）
+    ★ 口径必须与 person_stats 完全一致，否则摘要数字与明细条数对不上：
+      person_stats 的条件是
+          t.status != 'cancelled'
+          AND ((created_at 在期内) OR (completed_date 在期内) OR status IN ('in_progress','pending'))
+          AND t.project_id NOT IN (机密项目)      ← 只排机密，【不排 archived】
+      本函数照抄同一条件（2026-12-13 修正：原先多排除了 archived 项目，
+      导致「完成 2 / 共 4 项」但明细只列 3 条）。
+
+    返回: {姓名: [任务字典, ...]}
+    任务字典字段：id / name / status / progress / priority / due_date /
+                  completed_date / project_name / participant_names
+    """
+    end_str = end_date or '9999-12-31'
+    conf_filter = '' if include_all else \
+        ' AND t.project_id NOT IN (SELECT id FROM project WHERE COALESCE(confidential, 0) = 1) '
+    cursor.execute(f"""
+        SELECT t.id, t.name, t.status, t.progress, t.priority, t.due_date,
+               t.completed_date, t.start_date, t.created_at,
+               pj.name AS project_name,
+               per.name AS assignee_name,
+               (SELECT GROUP_CONCAT(pp.name, '、')
+                  FROM task_participant tp
+                  LEFT JOIN person pp ON tp.person_id = pp.id
+                 WHERE tp.task_id = t.id) AS participant_names
+        FROM task t
+        LEFT JOIN project pj ON t.project_id = pj.id
+        LEFT JOIN person per ON t.assignee_id = per.id
+        WHERE t.status != 'cancelled'
+          {conf_filter}
+          AND ((t.created_at >= ? AND t.created_at <= ?)
+               OR (t.completed_date >= ? AND t.completed_date <= ?)
+               OR (t.status IN ('in_progress', 'pending')))
+        ORDER BY t.status, t.due_date, t.id
+    """, (start_date, end_str, start_date, end_str))
+    out = {}
+    for r in cursor.fetchall():
+        row = dict(r)
+        name = row.get('assignee_name') or '未分配'
+        out.setdefault(name, []).append(row)
+    return out
+
+
+
+def get_person_delay_details(cursor, start_date, end_date=None, include_all=False):
+    """按人归集报告期内【改期过】的任务明细（对应摘要里的「延期 N」）。
+
+    ★ 延期次数来自 task_due_date_history（改期历史表），不是任务的状态字段，
+      所以必须单独查，否则摘要挂着红色「延期 N」却找不到对应清单。
+    ★ 口径必须与 person_delay_stats（摘要里的「延期 N」）完全一致：
+      同一条 WHERE（不改期不计入、按 created_at 在期内），不加额外过滤。
+      否则会出现「角标延期 29 vs 分组改期 18 次」这种读者看不懂的对不上。
+      摘要的 delay_count = COUNT(h.id) = 改期总次数；
+          delayed_tasks = COUNT(DISTINCT h.task_id) = 去重任务数；
+      本函数返回 times = 改期次数、每个任务一行 → 标题「N 个任务 / 改期 M 次」可与角标对上。
+    返回: {姓名: [{task_id, task_name, first_old_due_date, last_new_due_date, times, project_name}, ...]}
+    ★ 日期取【首改 → 末改】：一个任务可能改期多次，中间链用箭头画不全，
+      只画一次箭头又标「改期 N 次」会让读者对不上。
+    """
+    end_str = end_date or '9999-12-31'
+    conf_filter = '' if include_all else \
+        ' AND t.project_id NOT IN (SELECT id FROM project WHERE COALESCE(confidential, 0) = 1) '
+    cursor.execute(f"""
+        SELECT per.name AS assignee_name,
+               h.task_id, t.name AS task_name,
+               MIN(h.old_due_date) AS first_old_due_date,
+               MAX(h.new_due_date) AS last_new_due_date,
+               COUNT(*) AS times,
+               pj.name AS project_name
+        FROM task_due_date_history h
+        LEFT JOIN task t ON h.task_id = t.id
+        LEFT JOIN project pj ON t.project_id = pj.id
+        LEFT JOIN person per ON t.assignee_id = per.id
+        WHERE h.new_due_date > h.old_due_date
+          AND h.created_at >= ? AND h.created_at <= ?
+          AND t.status != 'cancelled'
+          {conf_filter}
+        GROUP BY per.id, h.task_id
+        ORDER BY times DESC, last_new_due_date
+    """, (start_date, end_str))
+    out = {}
+    for r in cursor.fetchall():
+        row = dict(r)
+        name = row.get('assignee_name') or '未分配'
+        out.setdefault(name, []).append(row)
+    return out
+
 
 
 def get_participate_stats(cursor, start_date, end_date=None):
@@ -4436,26 +4535,38 @@ def get_period_report(report_type):
     start_str = period_start.strftime('%Y-%m-%d')
     end_str = period_end.strftime('%Y-%m-%d')
     
+    # ★ 2026-12-14 老周：年度报告应包含【当年已结项项目】与【保密项目】的所有统计信息。
+    #   → 年报放宽口径；月报/季报维持原样（老周本次只提年度报告）。
+    INCLUDE_ALL = (report_type == 'annual')
+    PROJ_FILTER_WIDE = ''
+    PROJ_FILTER_NARROW = " AND p.status NOT IN ('archived','cancelled') AND COALESCE(p.confidential, 0) = 0 "
+    CONF_FILTER_WIDE = ''
+    CONF_FILTER_NARROW = ' AND t.project_id NOT IN (SELECT id FROM project WHERE COALESCE(confidential, 0) = 1) '
+    proj_filter = PROJ_FILTER_WIDE if INCLUDE_ALL else PROJ_FILTER_NARROW
+    conf_filter = CONF_FILTER_WIDE if INCLUDE_ALL else CONF_FILTER_NARROW
+    
     conn = get_db()
     cursor = conn.cursor()
     
     # 期间完成的任务
-    cursor.execute('''
+    cursor.execute(f'''
         SELECT t.*, p.name as project_name, per.name as assignee_name
         FROM task t
         LEFT JOIN project p ON t.project_id = p.id
         LEFT JOIN person per ON t.assignee_id = per.id
         WHERE t.completed_date >= ? AND t.completed_date <= ?
+          AND t.status != 'cancelled'{conf_filter}
         ORDER BY t.completed_date DESC
     ''', (start_str, end_str))
     completed_tasks = [dict(row) for row in cursor.fetchall()]
     
     # 期间完成的项目
-    cursor.execute('''
+    cursor.execute(f'''
         SELECT p.*, per.name as owner_name
         FROM project p
         LEFT JOIN person per ON p.owner_id = per.id
-        WHERE p.actual_end_date >= ? AND p.actual_end_date <= ? AND COALESCE(p.confidential, 0) = 0
+        WHERE p.actual_end_date >= ? AND p.actual_end_date <= ?
+          AND p.status != 'cancelled'{'' if INCLUDE_ALL else ' AND COALESCE(p.confidential, 0) = 0 '}
         ORDER BY p.actual_end_date DESC
     ''', (start_str, end_str))
     completed_projects = [dict(row) for row in cursor.fetchall()]
@@ -4473,7 +4584,7 @@ def get_period_report(report_type):
     new_issues_count = cursor.fetchone()[0]
     
     # 人员绩效 - 期间内分配的任务（排除已中止+机密项目）
-    cursor.execute('''
+    cursor.execute(f'''
         SELECT per.name, per.id as person_id, per.line, per.position,
                COUNT(t.id) as task_count,
                SUM(CASE WHEN t.status = 'completed' THEN 1 ELSE 0 END) as completed_count,
@@ -4485,7 +4596,7 @@ def get_period_report(report_type):
             AND ((t.created_at >= ? AND t.created_at <= ?)
                  OR (t.completed_date >= ? AND t.completed_date <= ?)
                  OR (t.status IN ('in_progress', 'pending')))
-            AND t.project_id NOT IN (SELECT id FROM project WHERE COALESCE(confidential, 0) = 1)
+            {conf_filter}
         WHERE per.status = 'active'
         GROUP BY per.id
         HAVING task_count > 0
@@ -4502,7 +4613,7 @@ def get_period_report(report_type):
             p['avg_progress'] = 0
     
     # 人员延期次数统计
-    cursor.execute('''
+    cursor.execute(f'''
         SELECT per.name as person_name, per.id as person_id,
                COUNT(h.id) as delay_count,
                COUNT(DISTINCT h.task_id) as delayed_tasks
@@ -4511,6 +4622,7 @@ def get_period_report(report_type):
         LEFT JOIN person per ON t.assignee_id = per.id
         WHERE h.new_due_date > h.old_due_date
         AND h.created_at >= ? AND h.created_at <= ?
+        AND t.status != 'cancelled'{conf_filter}
         GROUP BY per.id
         ORDER BY delay_count DESC
     ''', (start_str + ' 00:00:00', end_str + ' 23:59:59'))
@@ -4568,13 +4680,13 @@ def get_period_report(report_type):
     
     # 当前延期任务（排除已中止项目）
     today_str = today.strftime('%Y-%m-%d')
-    cursor.execute('''
+    cursor.execute(f'''
         SELECT t.*, p.name as project_name, per.name as assignee_name
         FROM task t
         LEFT JOIN project p ON t.project_id = p.id
         LEFT JOIN person per ON t.assignee_id = per.id
         WHERE t.due_date < ? AND t.status NOT IN ('completed', 'cancelled')
-        AND p.status NOT IN ('archived', 'cancelled') AND COALESCE(p.confidential, 0) = 0
+        {proj_filter}
         ORDER BY t.due_date ASC
     ''', (today_str,))
     overdue_tasks = [dict(row) for row in cursor.fetchall()]
@@ -4590,13 +4702,14 @@ def get_period_report(report_type):
     issue_trend = dict(cursor.fetchone())
     
     # 活跃项目
-    cursor.execute('''
+    cursor.execute(f'''
         SELECT p.*, per.name as owner_name,
                (SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND t.status != 'cancelled') as total_tasks,
                (SELECT COUNT(*) FROM task t WHERE t.project_id = p.id AND t.status = 'completed') as done_tasks
         FROM project p
         LEFT JOIN person per ON p.owner_id = per.id
-        WHERE p.status = 'in_progress' AND COALESCE(p.confidential, 0) = 0
+        WHERE p.status != 'cancelled'
+          {'' if INCLUDE_ALL else "AND p.status = 'in_progress' AND COALESCE(p.confidential, 0) = 0"}
     ''')
     active_projects = [dict(row) for row in cursor.fetchall()]
     
@@ -4699,7 +4812,13 @@ def get_period_report(report_type):
     participate_stats = get_participate_stats(cursor, start_str, end_str)
     merge_participate_into_person_stats(person_stats, participate_stats)
     
-    rating_stats = get_rating_stats(cursor, start_str, end_str)
+    rating_stats = get_rating_stats(cursor, start_str, end_str, include_all=INCLUDE_ALL)
+
+    person_task_details = get_person_task_details(cursor, start_str, end_str, include_all=INCLUDE_ALL)
+    person_delay_details = get_person_delay_details(cursor, start_str, end_str, include_all=INCLUDE_ALL)
+    for _p in person_stats:
+        _p['tasks'] = person_task_details.get(_p.get('name'), [])
+        _p['delay_details'] = person_delay_details.get(_p.get('name'), [])
     
     conn.close()
     
@@ -4716,6 +4835,8 @@ def get_period_report(report_type):
         'completed_tasks': completed_tasks,
         'completed_projects': completed_projects,
         'person_stats': person_stats,
+        'person_task_details': person_task_details,
+        'person_delay_details': person_delay_details,
         'overdue_tasks': overdue_tasks,
         'issue_trend': issue_trend,
         'active_projects': active_projects,

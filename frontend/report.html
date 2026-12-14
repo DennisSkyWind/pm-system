@@ -125,6 +125,35 @@
         .pwl-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .pwl-date { color: #bbb; font-size: 10.5px; }
         .pwl-more { font-size: 11px; color: #999; margin-top: 3px; }
+        /* ★ 2026-12-13 年报逐条列任务：分组标题 + 明细行 */
+        .pwl-group { margin-top: 7px; }
+        .pwl-group-title { font-size: 11px; color: #666; margin-bottom: 3px; font-weight: 600; }
+        .pwl-group-title .pwl-group-cnt { color: #aaa; font-weight: 400; }
+        .pwl-full-item { display: flex; align-items: flex-start; gap: 6px; font-size: 11.5px;
+            color: #555; padding: 3px 0; border-bottom: 1px dotted #f0f0f0; line-height: 1.45; }
+        .pwl-full-item:last-child { border-bottom: none; }
+        /* ★ 2026-12-13 mn21 二轮质检：任务行不能被页边界劈开
+           （标题行留在上页、副行跑到下页 → 出现无头的孤立文字行）
+           分组标题也不能与其下第一条任务分离 */
+        .pwl-full-item, .pwl-group-title { break-inside: avoid; page-break-inside: avoid; }
+        .pwl-group { break-inside: avoid; page-break-inside: avoid; }
+        .pwl-full-dot { width: 5px; height: 5px; border-radius: 50%; background: #667eea;
+            flex-shrink: 0; margin-top: 6px; }
+        .pwl-full-dot.st-completed { background: #4caf50; }
+        .pwl-full-dot.st-in_progress { background: #ff9800; }
+        .pwl-full-dot.st-pending { background: #bbb; }
+        .pwl-full-dot.st-delayed { background: #f44336; }
+        /* ★ 2026-12-13 mn21 三轮质检：卡片跨页时边框硬断、无续页标识
+           → 打印时卡片边框改虚线，并给分组标题加「（续）」起始提示 */
+        @media print {
+            .person-work-card { border: 1px dashed #d0d0d0 !important; }
+        }
+        .pwl-full-body { flex: 1; min-width: 0; }
+        .pwl-full-name { color: #333; }
+        .pwl-full-meta { color: #999; font-size: 10.5px; margin-top: 1px; }
+        .pwl-full-meta .pwl-full-proj { color: #667eea; }
+        .pwl-full-status { font-size: 10.5px; color: #888; white-space: nowrap; flex-shrink: 0; }
+        .pwl-full-progress { color: #888; font-size: 10.5px; white-space: nowrap; flex-shrink: 0; }
         .progress-fill { height: 100%; border-radius: 5px; background: #4caf50; }
         
         .person-card { background: #f5f5f5; padding: 15px; border-radius: 8px; }
@@ -162,6 +191,13 @@
             body { background: white; }
             .section { page-break-inside: avoid; }
             .task-item { page-break-inside: avoid; }
+            /* ★ 2026-12-13 年报明细增多后，人员卡片会被页边界劈开
+               （含「已完成（N）」分组标题与任务条目被拆到两页）→ 卡片整体不跨页 */
+            .person-work-card { break-inside: avoid; page-break-inside: avoid; }
+            /* 区块标题不能与后面的内容分离（否则 p5 整页只有一行标题） */
+            .section-title { break-after: avoid; page-break-after: avoid; }
+            .pwl-full-item, .pwl-group-title, .pwl-group {
+                break-inside: avoid; page-break-inside: avoid; }
         }
     </style>
     <link rel="stylesheet" href="dark-mode.css">
@@ -1461,7 +1497,7 @@ th{background:#f5f5f5;color:#666;font-size:13px}
                         <span class="pn done">完成 ${done}</span>
                         <span class="pn doing">进行 ${doing}</span>
                         <span class="pn wait">待办 ${wait}</span>
-                        <span class="pn delay">延期 ${delay}</span>
+                        <span class="pn delay">改期 ${delay} 次</span>
                     </div>
                     <div class="progress-bar" style="margin-top:6px"><div class="progress-fill" style="width:${rate}%;background:${color}"></div></div>
                     <div class="person-work-rate">完成率 ${rate}%（共 ${total} 项任务）</div>
@@ -1483,9 +1519,61 @@ th{background:#f5f5f5;color:#666;font-size:13px}
                                 <span class="pw-proj-meta">${pj.completed||0}/${pj.task_count||0}</span>
                             </div>`).join('') + `</div></div>`;
                     })()}
-                    ${myDone.length ? `<div class="person-work-list">` + myDone.slice(0, 4).map(t =>
-                        `<div class="pwl-item"><span class="pwl-dot"></span><span class="pwl-title">${t.name}</span><span class="pwl-date">${t.completed_date || ''}</span></div>`
-                    ).join('') + (myDone.length > 4 ? `<div class="pwl-more">…另有 ${myDone.length - 4} 项</div>` : '') + `</div>` : ''}
+                    ${(() => {
+                        // ★ 2026-12-13 年报：逐条列全，不折叠。
+                        //   数据源优先用后端 person_task_details（含进行中/待办），
+                        //   回退到前端按人归集的 completed_tasks（仅已完成）。
+                        const fullTasks = (report.person_task_details && report.person_task_details[p.name]) || [];
+                        if (prefix === 'annual') {
+                            if (!fullTasks.length) {
+                                return `<div class="person-work-list"><div class="pw-proj-empty">本期无任务明细</div></div>`;
+                            }
+                            const groups = [
+                                { key: 'completed',    label: '已完成' },
+                                { key: 'in_progress', label: '进行中' },
+                                { key: 'pending',      label: '待办'   },
+                            ];
+                            // ★ 已延期：来自 task_due_date_history（改期历史），单独成组，
+                            //   避免摘要挂着红色「延期 N」却无对应清单。
+                            //   注意口径：摘要的「延期 N」是【改期次数】，此处是【去重后的任务数】，
+                            //   标题同时给出两者，避免读者以为对不上。
+                            const delayItems = (p.delay_details || []);
+                            const delayTimes = delayItems.reduce((a, d) => a + (d.times || 1), 0);
+                            // ★ 全量列出（老周要求：不折叠、不显示「另有N项」）
+                            let groupsHtml = groups.map(g => {
+                                const items = fullTasks.filter(t => (t.status || '') === g.key);
+                                if (!items.length) return '';
+                                // 分组标题带姓名：卡片跨页时续页仍有归属，不会变成「无头」
+                                return `<div class="pwl-group"><div class="pwl-group-title">${p.name} · ${g.label}<span class="pwl-group-cnt">（${items.length}）</span></div>` +
+                                    items.map(t => {
+                                        const proj = t.project_name ? `<span class="pwl-full-proj">${t.project_name}</span> · ` : '';
+                                        const who = t.participant_names ? ` · 参与：${t.participant_names}` : '';
+                                        const meta = `${proj}截止 ${t.due_date || '-'}${who}`;
+                                        return `<div class="pwl-full-item">` +
+                                            `<span class="pwl-full-dot st-${t.status || ''}"></span>` +
+                                            `<span class="pwl-full-body"><span class="pwl-full-name">${t.name}</span>` +
+                                            `<div class="pwl-full-meta">${meta}</div></span>` +
+                                            `<span class="pwl-full-progress">${t.progress != null ? t.progress + '%' : ''}</span>` +
+                                            `</div>`;
+                                    }).join('') + `</div>`;
+                            }).join('');
+                            if (delayItems.length) {
+                                groupsHtml += `<div class="pwl-group"><div class="pwl-group-title">${p.name} · 已延期<span class="pwl-group-cnt">（${delayItems.length} 个任务 / 改期 ${delayTimes} 次）</span></div>` +
+                                    delayItems.map(d =>
+                                        `<div class="pwl-full-item">` +
+                                        `<span class="pwl-full-dot st-delayed"></span>` +
+                                        `<span class="pwl-full-body"><span class="pwl-full-name">${d.task_name || ''}</span>` +
+                                        `<div class="pwl-full-meta">${d.project_name ? `<span class="pwl-full-proj">${d.project_name}</span> · ` : ''}截止 ${d.first_old_due_date || '-'} → ${d.last_new_due_date || '-'} · 改期 ${d.times || 1} 次</div></span>` +
+                                        `</div>`
+                                    ).join('') + `</div>`;
+                            }
+                            return `<div class="person-work-list">` + groupsHtml + `</div>`;
+                        }
+                        // 月报 / 季报：维持折叠（前 4 条 + 计数）
+                        return myDone.length ? `<div class="person-work-list">` + myDone.slice(0, 4).map(t =>
+                            `<div class="pwl-item"><span class="pwl-dot"></span><span class="pwl-title">${t.name}</span><span class="pwl-date">${t.completed_date || ''}</span></div>`
+                        ).join('') + (myDone.length > 4 ? `<div class="pwl-more">…另有 ${myDone.length - 4} 项</div>` : '') + `</div>` : '';
+                    })()}
                 </div>`;
             });
             container.innerHTML = html;
