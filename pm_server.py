@@ -342,7 +342,6 @@ def get_person_task_details(cursor, start_date, end_date=None, include_all=False
     return out
 
 
-
 def get_person_delay_details(cursor, start_date, end_date=None, include_all=False):
     """按人归集报告期内【改期过】的任务明细（对应摘要里的「延期 N」）。
 
@@ -385,7 +384,6 @@ def get_person_delay_details(cursor, start_date, end_date=None, include_all=Fals
         name = row.get('assignee_name') or '未分配'
         out.setdefault(name, []).append(row)
     return out
-
 
 
 def get_participate_stats(cursor, start_date, end_date=None):
@@ -4538,6 +4536,7 @@ def get_period_report(report_type):
     # ★ 2026-12-14 老周：年度报告应包含【当年已结项项目】与【保密项目】的所有统计信息。
     #   → 年报放宽口径；月报/季报维持原样（老周本次只提年度报告）。
     INCLUDE_ALL = (report_type == 'annual')
+    # 宽口径不排除已结项/中止项目、不排除保密项目；窄口径保持原有过滤
     PROJ_FILTER_WIDE = ''
     PROJ_FILTER_NARROW = " AND p.status NOT IN ('archived','cancelled') AND COALESCE(p.confidential, 0) = 0 "
     CONF_FILTER_WIDE = ''
@@ -4595,8 +4594,7 @@ def get_period_report(report_type):
         LEFT JOIN task t ON t.assignee_id = per.id AND t.status != 'cancelled'
             AND ((t.created_at >= ? AND t.created_at <= ?)
                  OR (t.completed_date >= ? AND t.completed_date <= ?)
-                 OR (t.status IN ('in_progress', 'pending')))
-            {conf_filter}
+                 OR (t.status IN ('in_progress', 'pending'))){conf_filter}
         WHERE per.status = 'active'
         GROUP BY per.id
         HAVING task_count > 0
@@ -4613,6 +4611,8 @@ def get_period_report(report_type):
             p['avg_progress'] = 0
     
     # 人员延期次数统计
+    # ★ 2026-12-13 排除机密项目与已取消任务（与 get_person_delay_details 口径一致，
+    #   否则摘要角标与明细分组对不上，且机密项目任务名会泄漏进导出件）
     cursor.execute(f'''
         SELECT per.name as person_name, per.id as person_id,
                COUNT(h.id) as delay_count,
@@ -4811,14 +4811,17 @@ def get_period_report(report_type):
     # 任务参与人统计（合并到person_stats，含去重+负荷分数）——补回 10/29 报表重写时丢失的调用
     participate_stats = get_participate_stats(cursor, start_str, end_str)
     merge_participate_into_person_stats(person_stats, participate_stats)
-    
-    rating_stats = get_rating_stats(cursor, start_str, end_str, include_all=INCLUDE_ALL)
 
+    # ★ 2026-12-13 老周要求：年报里每个人的任务要「清晰列出来」，
+    #   不能只显示「…另有 N 项」。这里按人归集报告期内负责任务的完整明细，
+    #   口径与 person_stats 一致（created/completed 在期内 或 状态为进行中/待办）。
     person_task_details = get_person_task_details(cursor, start_str, end_str, include_all=INCLUDE_ALL)
     person_delay_details = get_person_delay_details(cursor, start_str, end_str, include_all=INCLUDE_ALL)
     for _p in person_stats:
         _p['tasks'] = person_task_details.get(_p.get('name'), [])
         _p['delay_details'] = person_delay_details.get(_p.get('name'), [])
+    
+    rating_stats = get_rating_stats(cursor, start_str, end_str, include_all=INCLUDE_ALL)
     
     conn.close()
     

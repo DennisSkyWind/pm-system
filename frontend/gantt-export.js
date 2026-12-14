@@ -15,9 +15,9 @@ function onExportTimeChange() {
     if (val === 'custom') {
         const now = new Date();
         if (!document.getElementById('export-start-date').value) {
-            document.getElementById('export-start-date').value = now.toISOString().split('T')[0];
+            document.getElementById('export-start-date').value = fmtDate(now);
             const end = new Date(now); end.setMonth(end.getMonth() + 1);
-            document.getElementById('export-end-date').value = end.toISOString().split('T')[0];
+            document.getElementById('export-end-date').value = fmtDate(end);
         }
     }
     
@@ -63,6 +63,28 @@ function barColor(status, isDelayed, S) {
     return S.bp;
 }
 
+// ========== 日期工具（时区安全）==========
+//   new Date('2026-07-31') 会按 UTC 午夜解析，而 rangeStart 是本地午夜，
+//   在 UTC+8 下两者差 8 小时，除以 86400000 后 floor 会整体偏 1 天。
+function parseDate(v) {
+    if (!v) return null;
+    if (v instanceof Date) return isNaN(v.getTime()) ? null : v;
+    const s = String(v).trim();
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    const d = new Date(s);
+    return isNaN(d.getTime()) ? null : d;
+}
+function diffDays(a, b) {
+    const da = parseDate(a), db = parseDate(b);
+    if (!da || !db) return null;
+    return Math.round((da - db) / (1000 * 60 * 60 * 24));
+}
+function fmtDate(d) {
+    if (!d) return '';
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
 // ========== 时间范围计算 ==========
 function getExportTimeRange() {
     const val = document.querySelector('input[name="export-time"]:checked').value;
@@ -89,8 +111,8 @@ function getExportTimeRange() {
     } else { // custom
         const sv = document.getElementById('export-start-date').value;
         const ev = document.getElementById('export-end-date').value;
-        start = new Date(sv || now);
-        end = new Date(ev || new Date(now.getTime() + 30*86400000));
+        start = parseDate(sv) || now;
+        end = parseDate(ev) || new Date(now.getTime() + 30*86400000);
         // 根据跨度自动选粒度
         const spanDays = Math.ceil((end - start) / 86400000);
         granularity = spanDays <= 45 ? 'day' : spanDays <= 180 ? 'week' : 'month';
@@ -102,12 +124,12 @@ function getExportTimeRange() {
 function buildDateHeaders(rangeStart, rangeEnd, granularity) {
     const headers = [];
     const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
+    const todayStr = fmtDate(now);   // ★ 本地日期（toISOString 是 UTC，凌晨会差一天）
     
     if (granularity === 'day') {
         const c = new Date(rangeStart);
         while (c <= rangeEnd) {
-            const ds = c.toISOString().split('T')[0];
+            const ds = fmtDate(c);
             headers.push({ date: ds, label: `${c.getMonth()+1}/${c.getDate()}`, isWeekend: c.getDay()===0||c.getDay()===6, isToday: ds===todayStr });
             c.setDate(c.getDate() + 1);
         }
@@ -121,14 +143,14 @@ function buildDateHeaders(rangeStart, rangeEnd, granularity) {
             const weekEnd = new Date(c); weekEnd.setDate(c.getDate() + 6);
             const label = `${weekStart.getMonth()+1}/${weekStart.getDate()}-${weekEnd.getMonth()+1}/${weekEnd.getDate()}`;
             const midDate = new Date(c); midDate.setDate(c.getDate() + 3);
-            const ds = midDate.toISOString().split('T')[0];
+            const ds = fmtDate(midDate);
             headers.push({ date: ds, label, isWeekend: false, isToday: weekStart <= now && now <= weekEnd, weekStart, weekEnd });
             c.setDate(c.getDate() + 7);
         }
     } else { // month
         const c = new Date(rangeStart.getFullYear(), rangeStart.getMonth(), 1);
         while (c <= rangeEnd) {
-            const ds = c.toISOString().split('T')[0];
+            const ds = fmtDate(c);
             const label = `${c.getFullYear()}/${c.getMonth()+1}月`;
             const isToday = c.getMonth() === now.getMonth() && c.getFullYear() === now.getFullYear();
             headers.push({ date: ds, label, isWeekend: false, isToday });
@@ -157,7 +179,7 @@ function generateGanttExport(style) {
     const { start: rangeStart, end: rangeEnd, granularity } = getExportTimeRange();
     const headers = buildDateHeaders(rangeStart, rangeEnd, granularity);
     const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
+    const todayStr = fmtDate(now);
     const PX = getColumnWidth(granularity);
     const leftW = 200;
     const chartWidth = headers.length * PX;
@@ -176,9 +198,11 @@ function generateGanttExport(style) {
         const timeLabel = {week:'本周',month:'本月',quarter:'本季度',year:'本年度',custom:'自定义'};
         const timeVal = document.querySelector('input[name="export-time"]:checked').value;
         let html = `<div style="font-family:${S.f};background:${S.bg};padding:30px;width:900px;">`;
-        html += `<div style="text-align:center;margin-bottom:24px;"><h2 style="color:${S.tC};margin:0;">项目甘特图 - 时间轴视图</h2><p style="color:#888;font-size:13px;margin-top:6px;">${timeLabel[timeVal]} · ${rangeStart.toISOString().split('T')[0]} ~ ${rangeEnd.toISOString().split('T')[0]} · 导出：${now.toLocaleString('zh-CN')}</p></div>`;
+        html += `<div style="text-align:center;margin-bottom:24px;"><h2 style="color:${S.tC};margin:0;">项目甘特图 - 时间轴视图</h2><p style="color:#888;font-size:13px;margin-top:6px;">${timeLabel[timeVal]} · ${fmtDate(rangeStart)} ~ ${fmtDate(rangeEnd)} · 导出：${now.toLocaleString('zh-CN')}</p></div>`;
         items.forEach(item => {
-            const dateStr = item.due_date || item.target_end_date || item.start_date || '-';
+            const dateStr = item.type === 'phase'
+                ? ((item.start_date || '-') + ' ~ ' + (item.end_date || '-'))
+                : (item.due_date || item.target_end_date || item.start_date || '-');
             const isPhase = item._type === 'phase';
             const borderColor = isPhase ? S.pC : barColor(item.status, item.due_date && item.due_date < todayStr && item.status !== 'completed', S);
             const bgColor = isPhase ? S.pBg : (item.status === 'completed' ? '#f1f8e9' : item.status === 'in_progress' ? '#fff3e0' : '#f5f5f5');
@@ -216,7 +240,7 @@ function generateGanttExport(style) {
 
     let html = `<div style="font-family:${S.f};background:${S.bg};padding:30px;width:${leftW + chartWidth + 80}px;">`;
     // 标题
-    html += `<div style="text-align:center;margin-bottom:20px;"><h2 style="color:${S.tC};margin:0;">项目甘特图</h2><p style="color:#888;font-size:13px;margin-top:6px;">${timeLabel[timeVal]} · ${rangeStart.toISOString().split('T')[0]} ~ ${rangeEnd.toISOString().split('T')[0]} · ${granularity==='day'?'按天':granularity==='week'?'按周':'按月'} · 导出：${now.toLocaleString('zh-CN')}</p></div>`;
+    html += `<div style="text-align:center;margin-bottom:20px;"><h2 style="color:${S.tC};margin:0;">项目甘特图</h2><p style="color:#888;font-size:13px;margin-top:6px;">${timeLabel[timeVal]} · ${fmtDate(rangeStart)} ~ ${fmtDate(rangeEnd)} · ${granularity==='day'?'按天':granularity==='week'?'按周':'按月'} · 导出：${now.toLocaleString('zh-CN')}</p></div>`;
     // 表格
     html += `<div style="border:1px solid ${S.rb};border-radius:${S.br};overflow:hidden;">`;
     // 表头
@@ -240,20 +264,46 @@ function generateGanttExport(style) {
             const name = item.name || '-';
             const isDelayed = item.due_date && item.due_date < todayStr && item.status !== 'completed';
             const color = barColor(item.status, isDelayed, S);
-            const startDate = item.created_at ? item.created_at.split(' ')[0] : null;
-            const endDate = item.due_date || item.target_end_date;
+            // ★ 与 gantt.html 同一口径：
+            //   起点用 start_date（计划开始；原代码错用 created_at 录入时间，与计划工期无关）；
+            //   已完成任务画到 completed_date（实际完成日），不再拖到截止日；
+            //   去掉 Math.max(0,...) 强行贴左边界的 clamp，改为按可见区间裁剪。
+            // 阶段与任务的结束日字段不同：阶段是 end_date，任务才有 due_date/completed_date
+            const isPhaseItem = item.type === 'phase';
+            const isCompleted = !isPhaseItem && item.status === 'completed';
+            // 兜底链：计划开始 → 截止 → 实际完成 → 录入时间（不用 created_at 优先）
+            const startDate = item.start_date || item.due_date || item.completed_date || item.created_at;
+            const endDate = isPhaseItem
+                ? (item.end_date || item.due_date || item.target_end_date)
+                : ((isCompleted && item.completed_date)
+                    ? item.completed_date
+                    : (item.due_date || item.target_end_date || item.completed_date));
             
             // 根据粒度计算位置
-            let leftPos = 0, barWidth = PX;
-            if (granularity === 'day') {
-                if (startDate) { const diff = Math.floor((new Date(startDate) - rangeStart) / 86400000); leftPos = Math.max(0, diff * PX); }
-                if (endDate && startDate) { const dur = Math.ceil((new Date(endDate) - new Date(startDate)) / 86400000) + 1; barWidth = Math.max(PX/2, dur * PX); }
-            } else if (granularity === 'week') {
-                if (startDate) { const diff = Math.floor((new Date(startDate) - rangeStart) / (7*86400000)); leftPos = Math.max(0, diff * PX); }
-                if (endDate && startDate) { const dur = Math.ceil((new Date(endDate) - new Date(startDate)) / (7*86400000)) + 1; barWidth = Math.max(PX/2, dur * PX); }
-            } else { // month
-                if (startDate) { const monthsDiff = (new Date(startDate).getFullYear()-rangeStart.getFullYear())*12 + new Date(startDate).getMonth()-rangeStart.getMonth(); leftPos = Math.max(0, monthsDiff * PX); }
-                if (endDate && startDate) { const monthsDur = (new Date(endDate).getFullYear()-new Date(startDate).getFullYear())*12 + new Date(endDate).getMonth()-new Date(startDate).getMonth() + 1; barWidth = Math.max(PX/2, monthsDur * PX); }
+            let leftPos = 0, barWidth = 0;
+            const dS = diffDays(startDate, rangeStart);
+            let dE = diffDays(endDate, rangeStart);
+            if (dE !== null && dS !== null && dE < dS) dE = dS;   // 数据异常时保证条不为零宽
+            if (dS !== null) {
+                let unitStart, unitEnd;
+                if (granularity === 'day') {
+                    unitStart = dS;
+                    unitEnd = (dE !== null ? dE : dS) + 1;          // 含终点当天
+                } else if (granularity === 'week') {
+                    unitStart = Math.floor(dS / 7);
+                    unitEnd = Math.ceil((dE !== null ? dE : dS) / 7);
+                } else { // month
+                    const s = parseDate(startDate), r = parseDate(rangeStart);
+                    unitStart = (s.getFullYear()-r.getFullYear())*12 + (s.getMonth()-r.getMonth());
+                    const e = dE !== null ? parseDate(endDate) : s;
+                    unitEnd = (e.getFullYear()-r.getFullYear())*12 + (e.getMonth()-r.getMonth()) + 1;
+                }
+                const rawLeft = unitStart * PX;
+                const rawRight = unitEnd * PX;
+                const visLeft = Math.max(0, rawLeft);
+                const visRight = Math.min(chartWidth, rawRight);
+                leftPos = visLeft;
+                barWidth = Math.max(0, visRight - visLeft);
             }
 
             const isPhase = item.type === 'phase';
@@ -276,19 +326,20 @@ function generateGanttExport(style) {
             
             // 今日线（仅day粒度）
             if (granularity === 'day') {
-                const todayOff = Math.floor((now - rangeStart) / 86400000) * PX;
+                const tD = diffDays(fmtDate(now), fmtDate(rangeStart));
+                const todayOff = (tD === null ? 0 : tD) * PX;
                 if (todayOff >= 0 && todayOff <= chartWidth) {
                     html += `<div style="position:absolute;top:0;bottom:0;left:${todayOff}px;width:2px;background:${S.tl};z-index:5;"></div>`;
                 }
             } else if (granularity === 'week') {
-                const weeksFromStart = Math.floor((now - rangeStart) / (7*86400000));
-                const todayOff = weeksFromStart * PX;
+                const tD = diffDays(fmtDate(now), fmtDate(rangeStart));
+                const todayOff = (tD === null ? 0 : Math.floor(tD / 7)) * PX;
                 if (todayOff >= 0 && todayOff <= chartWidth) {
                     html += `<div style="position:absolute;top:0;bottom:0;left:${todayOff}px;width:2px;background:${S.tl};z-index:5;"></div>`;
                 }
             } else {
-                const monthsFromStart = (now.getFullYear()-rangeStart.getFullYear())*12 + now.getMonth()-rangeStart.getMonth();
-                const todayOff = monthsFromStart * PX;
+                const tD = diffDays(fmtDate(now), fmtDate(rangeStart));
+                const todayOff = (tD === null ? 0 : Math.floor(tD / 30) * PX);
                 if (todayOff >= 0 && todayOff <= chartWidth) {
                     html += `<div style="position:absolute;top:0;bottom:0;left:${todayOff}px;width:2px;background:${S.tl};z-index:5;"></div>`;
                 }
@@ -305,8 +356,13 @@ function generateGanttExport(style) {
             
             // 里程碑
             if (endDate && granularity === 'day') {
-                const msOff = Math.floor((new Date(endDate) - rangeStart) / 86400000) * PX + PX/2;
-                html += `<div style="position:absolute;top:${7+S.bH/2-5}px;left:${msOff}px;width:10px;height:10px;background:${S.ms};border-radius:50%;transform:translateX(-50%);z-index:6;"></div>`;
+                const mD = diffDays(endDate, rangeStart);
+                if (mD !== null) {
+                    const msOff = mD * PX + PX/2;
+                    if (msOff >= 0 && msOff <= chartWidth) {
+                        html += `<div style="position:absolute;top:${7+S.bH/2-5}px;left:${msOff}px;width:10px;height:10px;background:${S.ms};border-radius:50%;transform:translateX(-50%);z-index:6;"></div>`;
+                    }
+                }
             }
             
             html += `</div></div>`;
@@ -356,7 +412,7 @@ async function doExport() {
         
         if (format === 'png') {
             const link = document.createElement('a');
-            link.download = `甘特图_${style}_${new Date().toISOString().slice(0,10)}.png`;
+            link.download = `甘特图_${style}_${fmtDate(new Date())}.png`;
             link.href = canvas.toDataURL('image/png');
             link.click();
         } else {
@@ -372,7 +428,7 @@ async function doExport() {
             const pdfW = pdf.internal.pageSize.getWidth();
             const pdfH = (canvas.height * pdfW) / canvas.width;
             pdf.addImage(imgData, 'PNG', 0, 10, pdfW, Math.min(pdfH, 180));
-            pdf.save(`甘特图_${style}_${new Date().toISOString().slice(0,10)}.pdf`);
+            pdf.save(`甘特图_${style}_${fmtDate(new Date())}.pdf`);
         }
         hideExportModal();
         alert('✅ 导出完成！');

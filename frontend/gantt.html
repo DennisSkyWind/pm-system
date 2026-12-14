@@ -362,11 +362,36 @@
             return { start, end };
         }
         
+        // ★ 时区安全的日期解析
+        //   背景：new Date('2026-07-31') 会按 UTC 午夜解析，而 rangeStart 是本地午夜，
+        //   在 UTC+8 下两者差 8 小时，除以 86400000 后 floor 会让整条甘特图整体偏移 1 天。
+        function parseDate(v) {
+            if (!v) return null;
+            if (v instanceof Date) return isNaN(v.getTime()) ? null : v;
+            const s = String(v).trim();
+            const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+            if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+            const d = new Date(s);
+            return isNaN(d.getTime()) ? null : d;
+        }
+        // 两个日期相差的整天数（两侧都按本地午夜解析）
+        function diffDays(a, b) {
+            const da = parseDate(a), db = parseDate(b);
+            if (!da || !db) return null;
+            return Math.round((da - db) / (1000 * 60 * 60 * 24));
+        }
+        // 本地时区的 YYYY-MM-DD（不能用 toISOString，那是 UTC）
+        function fmtDate(d) {
+            if (!d) return '';
+            return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+        }
+        
         // 计算日期在时间轴上的位置
         function calcPosition(date, rangeStart, rangeEnd, containerWidth) {
             if (!date) return null;
             
-            const d = new Date(date);
+            const d = parseDate(date);
+            if (!d) return null;
             const totalDays = (rangeEnd - rangeStart) / (1000 * 60 * 60 * 24);
             const daysFromStart = (d - rangeStart) / (1000 * 60 * 60 * 24);
             
@@ -377,8 +402,9 @@
         function calcWidth(startDate, endDate, rangeStart, rangeEnd, containerWidth) {
             if (!startDate || !endDate) return 60; // 默认宽度
             
-            const start = new Date(startDate);
-            const end = new Date(endDate);
+            const start = parseDate(startDate);
+            const end = parseDate(endDate);
+            if (!start || !end) return 60;
             const totalDays = (rangeEnd - rangeStart) / (1000 * 60 * 60 * 24);
             const taskDays = (end - start) / (1000 * 60 * 60 * 24) + 1;
             
@@ -481,12 +507,18 @@
                 if (!rangeStart || !rangeEnd) {
                     const allDates = [];
                     allTasks.forEach(t => {
-                        if (t.due_date) allDates.push(new Date(t.due_date));
-                        if (t.created_at) allDates.push(new Date(t.created_at));
+                        // ★ 纳入 start_date / completed_date：
+                        //   否则任务的条会落在时间轴范围之外，被后面的夹取逻辑强行贴到左边界画成满宽。
+                        [t.due_date, t.start_date, t.completed_date, t.created_at].forEach(v => {
+                            const d = parseDate(v);
+                            if (d) allDates.push(d);
+                        });
                     });
                     allPhases.forEach(ph => {
-                        if (ph.start_date) allDates.push(new Date(ph.start_date));
-                        if (ph.end_date) allDates.push(new Date(ph.end_date));
+                        [ph.start_date, ph.end_date].forEach(v => {
+                            const d = parseDate(v);
+                            if (d) allDates.push(d);
+                        });
                     });
                     
                     if (allDates.length > 0) {
@@ -525,13 +557,14 @@
             const container = document.getElementById('gantt-chart');
             const totalDays = Math.ceil((rangeEnd - rangeStart) / (1000 * 60 * 60 * 24));
             const today = new Date();
-            const todayStr = today.toISOString().split('T')[0];
+            // ★ 用本地日期：toISOString() 是 UTC，本地凌晨 0~8 点会算成前一天
+            const todayStr = fmtDate(today);
             
             // 生成日期头部
             const dateHeaders = [];
             const currentDate = new Date(rangeStart);
             while (currentDate <= rangeEnd) {
-                const dateStr = currentDate.toISOString().split('T')[0];
+                const dateStr = fmtDate(currentDate);
                 const dayOfWeek = currentDate.getDay();
                 const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
                 const isToday = dateStr === todayStr;
@@ -545,7 +578,7 @@
             }
             
             // 构建HTML
-            const timelineWidth = totalDays * 40;
+            const timelineWidth = (totalDays + 1) * 40;   // ★ 格数 = totalDays+1，宽度按格数算，否则表头格被 flex 压缩导致刻度逐格漂移
             let html = `
                 <div class="gantt-header">
                     <div class="gantt-header-left">任务/阶段</div>
@@ -572,7 +605,7 @@
                                     📁 ${project.name}
                                     <span class="task-meta">${projectTasks.length}个任务</span>
                                 </div>
-                                <div class="gantt-bar-area" style="width:${totalDays * 40}px;"></div>
+                                <div class="gantt-bar-area" style="width:${timelineWidth}px;"></div>
                             </div>
                     `;
                     
@@ -610,7 +643,9 @@
             container.innerHTML = html;
             
             // 添加今日线
-            const todayOffset = Math.floor((today - rangeStart) / (1000 * 60 * 60 * 24)) * 40;
+            // ★ 今天线按本地零点计算，避免 now 带着时分秒导致 floor 少一天
+            const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+            const todayOffset = Math.round((todayMidnight - rangeStart) / (1000 * 60 * 60 * 24)) * 40;
             if (todayOffset >= 0 && todayOffset <= totalDays * 40) {
                 const barAreas = container.querySelectorAll('.gantt-bar-area');
                 barAreas.forEach(area => {
@@ -627,28 +662,59 @@
             const isDelayed = task.due_date && task.due_date < todayStr && task.status !== 'completed';
             const barClass = isDelayed ? 'bar-delayed' : `bar-${task.status || 'pending'}`;
             
-            // 计算位置 - 限制在可见范围内
-            const startDate = task.created_at ? task.created_at.split(' ')[0] : null;
-            const endDate = task.due_date;
+            // ★ 条 = 计划开始 → 结束
+            //   计划开始用 start_date（原代码错用 created_at 录入时间，与计划工期无关，
+            //   导致条长 = 截止日 - 录入日，完全失真）；
+            //   已完成任务画到 completed_date（实际完成日），未完成画到 due_date。
+            //   这样 7 月完成的任务条就落在 7 月，不会因截止日兜底拖到下一年。
+            const isCompleted = task.status === 'completed';
+            // 兜底链：计划开始 → 截止 → 实际完成 → 录入时间
+            //   不用 created_at 优先：录入日与业务时间无关，会让条落错位置
+            const startDate = task.start_date || task.due_date || task.completed_date || task.created_at;
+            const endDate = (isCompleted && task.completed_date)
+                ? task.completed_date
+                : (task.due_date || task.completed_date);
             
             let leftPos = 0;
-            let barWidth = 60;
-            const containerWidth = totalDays * 40; // 容器最大宽度
+            let barWidth = 0;
+            const containerWidth = (totalDays + 1) * 40; // ★ 与表头格数一致，末日当天的条不被裁掉
             
-            if (startDate && rangeStart) {
-                const daysFromStart = Math.floor((new Date(startDate) - rangeStart) / (1000 * 60 * 60 * 24));
-                leftPos = Math.max(0, Math.min(containerWidth - 40, daysFromStart * 40));
-            }
-            
-            if (endDate && startDate && rangeStart) {
-                const taskDays = Math.ceil((new Date(endDate) - new Date(startDate)) / (1000 * 60 * 60 * 24)) + 1;
-                barWidth = Math.max(40, Math.min(containerWidth - leftPos, taskDays * 40));
+            const dStart = diffDays(startDate, rangeStart);
+            const dEnd = diffDays(endDate, rangeStart);
+            if (dStart !== null) {
+                const rawLeft = dStart * 40;
+                // 结束日早于开始日（数据异常）时按开始日算，避免条宽为 0 完全不可见
+                const dEndEff = (dEnd === null) ? dStart + 6 : Math.max(dEnd, dStart);
+                const rawRight = dEndEff * 40 + 40;
+                // ★ 不再 Math.max(0, ...) 把视图外的条强行贴到左边界：
+                //   落在视图外的条按可见区间裁剪；完全不可见则宽度为 0，不渲染。
+                const visLeft = Math.max(0, rawLeft);
+                const visRight = Math.min(containerWidth, rawRight);
+                leftPos = visLeft;
+                barWidth = Math.max(0, visRight - visLeft);
             }
             
             const statusIcon = task.status === 'completed' ? '✅' : task.status === 'in_progress' ? '⏳' : '⏸️';
             const progress = task.progress || 0;
             
-            const timelineWidth = totalDays * 40;
+            // 条 + 里程碑 HTML：视野外的条不渲染，避免"贴边满宽"的假象
+            const barHtml = barWidth > 0 ? `
+                        <div class="gantt-bar ${barClass}" style="left:${leftPos}px;width:${barWidth}px;" 
+                             data-task-id="${task.id}"
+                             onmousedown="startDrag(event, ${task.id})"
+                             onclick="event.stopPropagation(); window.location.href='project.html?id=${task.project_id}'"
+                             title="${task.name}\n进度: ${progress}%\n截止: ${task.due_date || '未设置'}${isDelayed ? '\n⚠️ 已延期' : ''}\n💡 拖拽调整时间">
+                            ${progress}%
+                            <div class="resize-handle" onmousedown="startResize(event, ${task.id})"></div>
+                        </div>` : '';
+            const msHtml = (() => {
+                const dm = diffDays(task.due_date, rangeStart);
+                if (dm === null) return '';
+                const mx = dm * 40 + 20;
+                if (mx < 0 || mx > containerWidth) return '';   // 视野外不画，避免误导
+                return `<div class="milestone" style="left:${mx}px;" title="截止日期: ${task.due_date}"></div>`;
+            })();
+            const timelineWidth = (totalDays + 1) * 40;   // ★ 格数 = totalDays+1，宽度按格数算，否则表头格被 flex 压缩导致刻度逐格漂移
             return `
                 <div class="gantt-row">
                     <div class="gantt-task-info">
@@ -662,18 +728,8 @@
                         </div>
                     </div>
                     <div class="gantt-bar-area" data-task-id="${task.id}" style="width:${timelineWidth}px;">
-                        <div class="gantt-bar ${barClass}" style="left:${leftPos}px;width:${barWidth}px;" 
-                             data-task-id="${task.id}"
-                             onmousedown="startDrag(event, ${task.id})"
-                             onclick="event.stopPropagation(); window.location.href='project.html?id=${task.project_id}'"
-                             title="${task.name}\\n进度: ${progress}%\\n截止: ${task.due_date || '未设置'}${isDelayed ? '\\n⚠️ 已延期' : ''}\\n💡 拖拽调整时间">
-                            ${progress}%
-                            <div class="resize-handle" onmousedown="startResize(event, ${task.id})"></div>
-                        </div>
-                        ${task.due_date ? `
-                            <div class="milestone" style="left:${Math.max(0, Math.floor((new Date(task.due_date) - rangeStart) / (1000 * 60 * 60 * 24)) * 40 + 20)}px;" 
-                                 title="截止日期: ${task.due_date}"></div>
-                        ` : ''}
+                        ${barHtml}
+                        ${msHtml}
                     </div>
                 </div>
             `;
@@ -684,19 +740,22 @@
             
             let leftPos = 0;
             let barWidth = 80;
-            const containerWidth = totalDays * 40; // 容器最大宽度
+            const containerWidth = (totalDays + 1) * 40; // ★ 与表头格数一致，末日当天的条不被裁掉
             
-            if (phase.start_date && rangeStart) {
-                const daysFromStart = Math.floor((new Date(phase.start_date) - rangeStart) / (1000 * 60 * 60 * 24));
-                leftPos = Math.max(0, Math.min(containerWidth - 80, daysFromStart * 40));
+            // ★ 与任务条同一套坐标逻辑：真实区间 + 按可见区间裁剪
+            const pStart = diffDays(phase.start_date, rangeStart);
+            const pEnd = diffDays(phase.end_date, rangeStart);
+            if (pStart !== null) {
+                const rawLeft = pStart * 40;
+                const pEndEff = (pEnd === null) ? pStart + 6 : Math.max(pEnd, pStart);
+                const rawRight = pEndEff * 40 + 40;
+                const visLeft = Math.max(0, rawLeft);
+                const visRight = Math.min(containerWidth, rawRight);
+                leftPos = visLeft;
+                barWidth = Math.max(0, visRight - visLeft);
             }
             
-            if (phase.end_date && phase.start_date && rangeStart) {
-                const phaseDays = Math.ceil((new Date(phase.end_date) - new Date(phase.start_date)) / (1000 * 60 * 60 * 24)) + 1;
-                barWidth = Math.max(80, Math.min(containerWidth - leftPos, phaseDays * 40));
-            }
-            
-            const timelineWidth = totalDays * 40;
+            const timelineWidth = (totalDays + 1) * 40;   // ★ 格数 = totalDays+1，宽度按格数算，否则表头格被 flex 压缩导致刻度逐格漂移
             return `
                 <div class="gantt-row phase-row">
                     <div class="gantt-task-info">
@@ -707,11 +766,11 @@
                         </div>
                     </div>
                     <div class="gantt-bar-area" style="width:${timelineWidth}px;">
-                        <div style="position:absolute;left:${leftPos}px;width:${barWidth}px;height:24px;background:${statusColor}20;border:2px solid ${statusColor};border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:11px;color:${statusColor};cursor:pointer;"
+                        ${barWidth > 0 ? `<div style="position:absolute;left:${leftPos}px;width:${barWidth}px;height:24px;background:${statusColor}20;border:2px solid ${statusColor};border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:11px;color:${statusColor};cursor:pointer;"
                              onclick="window.location.href='project.html?id=${phase.project_id}'"
                              title="${phase.name}\n${phase.start_date || '-'} ~ ${phase.end_date || '-'}">
                             ${phase.progress || 0}%
-                        </div>
+                        </div>` : ''}
                     </div>
                 </div>
             `;

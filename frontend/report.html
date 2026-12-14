@@ -1539,7 +1539,7 @@ th{background:#f5f5f5;color:#666;font-size:13px}
                             //   标题同时给出两者，避免读者以为对不上。
                             const delayItems = (p.delay_details || []);
                             const delayTimes = delayItems.reduce((a, d) => a + (d.times || 1), 0);
-                            // ★ 全量列出（老周要求：不折叠、不显示「另有N项」）
+                            // ★ 全量列出（作者要求：不折叠、不显示「另有N项」）
                             let groupsHtml = groups.map(g => {
                                 const items = fullTasks.filter(t => (t.status || '') === g.key);
                                 if (!items.length) return '';
