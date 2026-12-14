@@ -181,7 +181,7 @@ def main():
             gen_username = None
         if gen_username:
             used = set(r[0] for r in cur.execute('SELECT username FROM pm_user'))
-            pw_hash = hash_password(os.environ.get('PM_DEFAULT_PASSWORD', 'pm2026'))
+            pw_hash = hash_password(os.environ.get('PM_DEFAULT_PASSWORD', 'changeme'))
             for p in no_account:
                 un = gen_username(p['name'], used)
                 used.add(un)
