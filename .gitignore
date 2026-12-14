@@ -13,6 +13,7 @@ data/attachments/
 # 备份
 backups/
 *.bak
+*.bak_*
 *.bak2
 
 # 日志
